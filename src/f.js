@@ -241,8 +241,8 @@ export function close() {
   sendToBackground('close')
 }
 
-export function inUrl (key) {
-  return new RegExp(`\.${_.replace(key, /(^\.|\.$)/g, '')}(\.|\/)`, 'g').test(window.location.href)
+export function isLikeHost (key) {
+  return window.location.host.includes(key)
 }
 
 export function isInFrame () {

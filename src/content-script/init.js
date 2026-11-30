@@ -332,8 +332,7 @@ function init_() {
 
 document.addEventListener('visibilitychange', function() {
   if(!document.hidden) {
-    // sendCmds()
-    onFocus()
+    send({type: 'onFocus'})
   }
 })
 

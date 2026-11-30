@@ -285,6 +285,7 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
           onReady(session)
           for(const page of pages.values()) page.port.postMessage({kind: 'policy', policy: policy(page)})
           for(const page of pages.values()) page.port.postMessage({kind: 'connected'})
+          void bridge.announceActiveTab().catch(() => false)
         },
         onClose() {
           if(version !== generation) return
@@ -310,6 +311,21 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
     /** Send only during a mutually authenticated session. */
     send(message) {
       return connection?.send(message) || false
+    },
+    /** Publish the focused Chrome tab's current document, optionally requiring a specific tab. */
+    async announceActiveTab(tabId) {
+      const version = generation
+      const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true})
+      const window = await chrome.windows.getLastFocused()
+      if(version !== generation || !nativeAvailable || bridge.readyState !== 1 ||
+        !window.focused || !tab || tab.windowId !== window.id ||
+        (tabId !== undefined && tab.id !== tabId)) return
+      const scope = pageScope(tab.url)
+      const entry = Array.from(pages).reverse().find(([, page]) => page.tabId === tab.id && page.origin === scope)
+      if(!entry) return
+      const [channel, page] = entry
+      page.timeFocus = Date.now()
+      return await bridge.send({type: 'browserPage', channel, data: {type: 'onFocus', timeFocus: page.timeFocus}})
     },
     /** Apply a local command to the exact live page channel selected by the runtime. */
     async deliver(message, source) {
@@ -349,7 +365,11 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
     const channel = crypto.randomUUID()
     const page = {port, origin: scope, tabId: port.sender.tab.id, documentId: port.sender.documentId, title: port.sender.tab.title || '', timeFocus: 0}
     pages.set(channel, page)
-    ready.then(() => port.postMessage({kind: 'policy', policy: policy(page)})).catch(() => {})
+    ready.then(() => {
+      if(pages.get(channel) !== page) return
+      port.postMessage({kind: 'policy', policy: policy(page)})
+      return bridge.announceActiveTab(page.tabId)
+    }).catch(() => {})
     /** Validate each document packet before passing it to the trusted service. */
     async function receive(packet) {
       const version = generation

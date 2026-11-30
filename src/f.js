@@ -113,12 +113,16 @@ export function sleep(delay) {
 export function setCookie(name, value, exseconds = 0) {
   var d = new Date()
 
-  if (exseconds > 0) {
-    d.setTime(d.getTime() + exseconds)
-    var expires = 'expires=' + d.toGMTString()
-    document.cookie = name + '=' + value + '; ' + expires
-  } else {
-    document.cookie = name + '=' + value + '; '
+  try {
+    if (exseconds > 0) {
+      d.setTime(d.getTime() + exseconds)
+      var expires = 'expires=' + d.toGMTString()
+      document.cookie = name + '=' + value + '; ' + expires
+    } else {
+      document.cookie = name + '=' + value + '; '
+    }
+  } catch (error) {
+    if (error.name !== 'SecurityError') throw error
   }
 
 }
@@ -126,7 +130,13 @@ export function setCookie(name, value, exseconds = 0) {
 
 export function getCookie(cname) {
   var name = cname + '='
-  var ca = document.cookie.split(';')
+  let ca
+  try {
+    ca = document.cookie.split(';')
+  } catch (error) {
+    if (error.name !== 'SecurityError') throw error
+    return ''
+  }
   for (var i = 0; i < ca.length; i++) {
     var c = ca[i].trim()
     if (c.indexOf(name) == 0) return c.substring(name.length, c.length)

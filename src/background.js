@@ -50,10 +50,12 @@ const msgHandler = {
     await chrome.windows.update(matchedTab.windowId, {focused: true})
     await chrome.tabs.update(matchedTab.id, {active: true})
     const hwnd = await recordChromeHwnd(matchedTab.windowId)
+    const pageAnnounced = await bridge?.announceActiveTab(matchedTab.id).catch(() => false)
 
     return {
       success: true,
-      hwnd
+      hwnd,
+      pageAnnounced: pageAnnounced === true
     }
   },
   async topOffset({msg}) {
@@ -376,6 +378,7 @@ async function sendCurrent(msg) {
 
 chrome.tabs.onActivated.addListener((tab) => {
   const {tabId, windowId} = tab
+  void bridge?.announceActiveTab(tabId).catch(() => false)
   if(windowId === currentUrlWindowId) {
     currentUrlTabId = tabId
     signalCurrentUrl(true)
@@ -427,6 +430,7 @@ chrome.windows.onFocusChanged.addListener(windowId => {
   currentUrlTabId = null
   signalCurrentUrl(true)
   if(windowId === chrome.windows.WINDOW_ID_NONE) return
+  void bridge?.announceActiveTab().catch(() => false)
   recordChromeHwnd(windowId).then()
 })
 // endregion

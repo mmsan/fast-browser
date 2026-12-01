@@ -317,15 +317,17 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
       const version = generation
       const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true})
       const window = await chrome.windows.getLastFocused()
-      if(version !== generation || !nativeAvailable || bridge.readyState !== 1 ||
-        !window.focused || !tab || tab.windowId !== window.id ||
-        (tabId !== undefined && tab.id !== tabId)) return
+      if(version !== generation || !nativeAvailable || bridge.readyState !== 1) return 'bridge_disconnected'
+      if(!window.focused || !tab || tab.windowId !== window.id) return 'chrome_not_focused'
+      if(tabId !== undefined && tab.id !== tabId) return 'different_tab_active'
+      if(!tab.url) return 'target_url_unavailable'
       const scope = pageScope(tab.url)
       const entry = Array.from(pages).reverse().find(([, page]) => page.tabId === tab.id && page.origin === scope)
-      if(!entry) return
+      if(!entry) return 'target_content_script_disconnected'
       const [channel, page] = entry
       page.timeFocus = Date.now()
-      return await bridge.send({type: 'browserPage', channel, data: {type: 'onFocus', timeFocus: page.timeFocus}})
+      const delivered = await bridge.send({type: 'browserPage', channel, data: {type: 'onFocus', timeFocus: page.timeFocus}})
+      return delivered ? 'announced' : 'announcement_failed'
     },
     /** Apply a local command to the exact live page channel selected by the runtime. */
     async deliver(message, source) {

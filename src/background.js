@@ -38,10 +38,13 @@ const msgHandler = {
       return {success: false, reason: 'invalid_domain'}
     }
 
-    const matchedTab = _.find(await chrome.tabs.query({}), tab => {
+    const matchingTabs = (await chrome.tabs.query({})).filter(tab => {
       const tabHostname = getHostname(tab.url)
       return tabHostname === hostname || _.endsWith(tabHostname, '.' + hostname)
     })
+    const [activeTab] = await chrome.tabs.query({active: true, lastFocusedWindow: true})
+    const matchedTab = matchingTabs.find(tab => tab.id === activeTab?.id) ??
+      matchingTabs.find(tab => !tab.discarded) ?? matchingTabs[0]
     if(!matchedTab) {
       return {success: false, reason: 'tab_not_found'}
     }
@@ -50,12 +53,13 @@ const msgHandler = {
     await chrome.windows.update(matchedTab.windowId, {focused: true})
     await chrome.tabs.update(matchedTab.id, {active: true})
     const hwnd = await recordChromeHwnd(matchedTab.windowId)
-    const pageAnnounced = await bridge?.announceActiveTab(matchedTab.id).catch(() => false)
+    const pageStatus = await bridge?.announceActiveTab(matchedTab.id).catch(() => 'announcement_failed')
 
     return {
       success: true,
       hwnd,
-      pageAnnounced: pageAnnounced === true
+      pageAnnounced: pageStatus === 'announced',
+      pageStatus
     }
   },
   async topOffset({msg}) {

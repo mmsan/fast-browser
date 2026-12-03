@@ -1,6 +1,10 @@
 {
-  "port": { "message": "WebSocket port" },
-  "portHint": { "message": "Default: 9072. If F12 shows a different port, enter the actual WebSocket port. The connection address is always 127.0.0.1." },
+  "port": {
+    "message": "WebSocket port"
+  },
+  "portHint": {
+    "message": "Default: 9072. If F12 shows a different port, enter the actual WebSocket port. The connection address is always 127.0.0.1."
+  },
   "appTitle": {
     "message": "Fast Bridge"
   },
@@ -11,16 +15,16 @@
     "message": "Checking connection…"
   },
   "connected": {
-    "message": "Connected to Fast"
+    "message": "Connected to FastGoTo"
   },
   "connecting": {
-    "message": "Connecting to Fast…"
+    "message": "Connecting to FastGoTo…"
   },
   "paused": {
     "message": "Connection paused"
   },
   "startFast": {
-    "message": "Start Fast to connect."
+    "message": "Start FastGoTo to connect."
   },
   "pause": {
     "message": "Pause connection"
@@ -75,5 +79,35 @@
   },
   "openWebsite": {
     "message": "Open a website to change its permissions."
+  },
+  "consentTitle": {
+    "message": "Connect to FastGoTo"
+  },
+  "consentIntro": {
+    "message": "Once enabled, the extension reads tab URLs and titles and, as needed, page content and ordinary form input. It sends the data to FastGoTo on this computer over an encrypted connection."
+  },
+  "consentAccept": {
+    "message": "Agree and enable"
+  },
+  "consentDecline": {
+    "message": "Not now"
+  },
+  "consentWithdraw": {
+    "message": "Withdraw consent"
+  },
+  "consentDeclined": {
+    "message": "Browser access is off. You can allow it here later."
+  },
+  "consentWithdrawn": {
+    "message": "Consent withdrawn. Browser access is off."
+  },
+  "consentError": {
+    "message": "Could not save your choice. Please try again."
+  },
+  "consentPrivacyPolicy": {
+    "message": "View privacy policy"
+  },
+  "privacyPolicy": {
+    "message": "Fast Bridge Privacy Policy"
   }
 }

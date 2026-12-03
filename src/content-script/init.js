@@ -6,17 +6,73 @@ import * as f from '@/f'
 import {sendToBackground} from '@/f'
 import _ from 'lodash'
 
+import {publicConsentRequired} from '../public-consent.js'
+
+let active
+let lastIsFocus = true
+export {lastIsFocus as isFocus}
+const extraHandlers = {}
+export function registerSocketHandlers(handlers) {
+  Object.assign(extraHandlers, handlers)
+  if (active) Object.assign(active.handlers, handlers)
+}
+
+/** Attach page behavior only for a consented document lifecycle. */
+export function activateContent() {
+  if (active) return active.stop
+  const controller = new AbortController()
+  const timers = new Set()
+  const intervals = new Set()
+  const styles = new Set()
+  const globals = new Map()
+  const state = {handlers: null, stop}
+  active = state
+  function live() { return !controller.signal.aborted }
+  function listen(target, type, handler, options = {}) {
+    target.addEventListener(type, handler, {...options, signal: controller.signal})
+  }
+  function delay(handler, time) {
+    const id = setTimeout(() => { timers.delete(id); if (live()) handler() }, time)
+    timers.add(id)
+    return id
+  }
+  function repeat(handler, time) {
+    const id = setInterval(() => { if (live()) void handler() }, time)
+    intervals.add(id)
+    return id
+  }
+  function clearDelay(id) { clearTimeout(id); timers.delete(id) }
+  function clearRepeat(id) { clearInterval(id); intervals.delete(id) }
+  function expose(key, value) {
+    if (!globals.has(key)) globals.set(key, Object.getOwnPropertyDescriptor(window, key))
+    window[key] = value
+  }
+  function stop() {
+    if (!live()) return
+    controller.abort()
+    timers.forEach(clearTimeout)
+    intervals.forEach(clearInterval)
+    styles.forEach(style => style.remove())
+    for (const [key, previous] of globals) {
+      if (previous) Object.defineProperty(window, key, previous)
+      else delete window[key]
+    }
+    active = undefined
+  }
+
+try {
 if (typeof __FAST_BROWSER_DEV_BUILD__ !== 'undefined' && __FAST_BROWSER_DEV_BUILD__ && window.top === window) {
-  setInterval(() => {
+  repeat(() => {
     if (!chrome.runtime.id) window.location.reload()
   }, 1000)
 }
 
-window.f = f
-window._ = _
+expose('f', f)
+expose('_', _)
 
 
-window.addEventListener('send', ({detail}) => {
+listen(window, 'send', ({detail}) => {
+  if (!live() || publicConsentRequired && !bridgePolicy.enabled) return
   try {
     const message = typeof detail === 'string' ? JSON.parse(detail) : detail
     contentPort?.postMessage({kind: 'pageEvent', message})
@@ -25,7 +81,7 @@ window.addEventListener('send', ({detail}) => {
 
 
 // region onMsg
-let socketHandler = {
+const socketHandler = {
   /**
    * fast.js ➞ name ➞ 操作 name 元素
    * @param data
@@ -142,7 +198,9 @@ let socketHandler = {
   },
   async position({selector, file, height}) {
     if(!isFocus) return
+    const policy = bridgePolicy
     let ratioSys = await sendToBackground('ratioSys')
+    if(!live() || bridgePolicy !== policy) return
     let isMax = height / ratioSys >= screen.height
     let topOffset = screen.height*ratioSys - window.innerHeight *window.devicePixelRatio
     if(isMax) {
@@ -150,6 +208,7 @@ let socketHandler = {
     } else {
       topOffset = await f.sendToBackground('topOffset')
     }
+    if(!live() || bridgePolicy !== policy) return
     let el = $(selector)
     function fix(d) {
       return parseInt(d * window.devicePixelRatio)
@@ -224,6 +283,7 @@ let socketHandler = {
     while (!(_.size(el))) {
       if(new Date() - t_ > 6000) break
       await f.sleep(20)
+      if(!live() || !bridgePolicy.enabled || !bridgePolicy.automation || bridgePolicy.generation !== _bridgeGeneration) return
       el = $(selector)
     }
     if(!_.size(el)) {
@@ -248,13 +308,7 @@ let socketHandler = {
     reply({type: 'inputOk'})
   },
 }
-/**
- * Registers content-script handlers with the existing WebSocket dispatcher.
- * @param {Object<string, Function>} handlers Message type handlers.
- */
-export function registerSocketHandlers(handlers) {
-  Object.assign(socketHandler, handlers)
-}
+state.handlers = Object.assign(socketHandler, extraHandlers)
 
 const msgHandler = {
   log({msg}) {
@@ -271,14 +325,14 @@ const msgHandler = {
 //     return
 //   }
 //   if(!msgHandler[msg?.type]) return
-//   setTimeout(async () => {
+//   delay(async () => {
 //     msg.data = await msgHandler[msg?.type]({msg})
 //     f.sendToBackground('__result', msg)
 //   })
 // })
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msgHandler[msg?.type]) return
+function onRuntimeMessage(msg, sender, sendResponse) {
+  if (!live() || !Object.hasOwn(msgHandler, msg?.type)) return
   (async () => {
     try {
       const h = msgHandler[msg?.type]
@@ -294,7 +348,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })()
   
   return true
-})
+}
+chrome.runtime.onMessage.addListener(onRuntimeMessage)
+controller.signal.addEventListener('abort', () => chrome.runtime.onMessage.removeListener(onRuntimeMessage), {once: true})
 // endregion
 // region init
 
@@ -303,14 +359,14 @@ function notifyBackgroundReady() {
 }
 
 if(document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', notifyBackgroundReady, {once: true})
+  listen(document, 'DOMContentLoaded', notifyBackgroundReady, {once: true})
 } else {
   notifyBackgroundReady()
 }
 
 
-window._ = _
-window.xxx = _
+expose('_', _)
+expose('xxx', _)
 
 // endregion
 // region event
@@ -320,8 +376,6 @@ let bridgePolicy = {enabled: false, pageContent: false, automation: false}
 let isOnInput = false
 let keys = {}
 
-init_()
-
 function init_() {
   if(!f.isInFrame()) {
     initSocket()
@@ -330,13 +384,13 @@ function init_() {
   commonSettings()
 }
 
-document.addEventListener('visibilitychange', function() {
+listen(document, 'visibilitychange', function() {
   if(!document.hidden) {
     send({type: 'onFocus'})
   }
 })
 
-window.addEventListener('beforeunload', function(event) { // 网页刷新
+listen(window, 'beforeunload', function(event) { // 网页刷新
   send(JSON.stringify({
     type: 'chromeRefresh',
     data: {
@@ -346,16 +400,20 @@ window.addEventListener('beforeunload', function(event) { // 网页刷新
 })
 
 
-f.onLoad(function(event) {
-  // 网页刷新
-  send({
-    type: 'onLoad',
-  })
+function onDocumentLoaded() {
+  if (!live()) return
+  send({type: 'onLoad'})
   toBottomTask()
-})
+}
+if (publicConsentRequired) {
+  if (document.readyState === 'loading') listen(window, 'load', onDocumentLoaded, {once: true})
+  else delay(onDocumentLoaded, 0)
+} else {
+  f.onLoad(onDocumentLoaded)
+}
 
 let lastUrl = window.location.href
-window.addEventListener('click', () => {
+listen(window, 'click', () => {
   if(lastUrl === window.location.href) return
   lastUrl = window.location.href
   sendToBackground('sendToFast', {
@@ -370,19 +428,19 @@ sendToBackground('sendToFast', {
   title: window.document.title,
 })
 
-export let isFocus = true
+let isFocus = lastIsFocus = true
 let timeFocus = new Date()
-window.addEventListener('focus', () => {
+listen(window, 'focus', () => {
   timeFocus = new Date()
-  isFocus = true
+  isFocus = lastIsFocus = true
   send({
     type: 'onFocus'
   })
   send({type: 'currentUrl', url: window.location.href})
 })
-window.addEventListener('blur', () => {
+listen(window, 'blur', () => {
   timeFocus = new Date()
-  isFocus = false
+  isFocus = lastIsFocus = false
 })
 // endregion
 // region common
@@ -403,7 +461,7 @@ function click(el) {
   }
 }
 
-window.click = click
+expose('click', click)
 // endregion
 // region socket
 let lastClickTimeSw = new Date(0)
@@ -457,7 +515,8 @@ function getNameNoNum(e) {
   return name
 }
 
-window.buttonKv = window.buttonKv || {} // [name] ➞ e
+let buttonKv = window.buttonKv || {} // [name] ➞ e
+expose('buttonKv', buttonKv)
 let adds = new WeakMap() // element ➞ name
 
 /**
@@ -596,12 +655,12 @@ function toBottomTask() {
   var i = 1
   var element = document.documentElement
   let tt = new Date()
-  scrollTask = setInterval(() => {
+  scrollTask = repeat(() => {
     isStartScrollTask = true
     isAutoScroll = true
     if(element.scrollTop + element.clientHeight + 5 >= element.scrollHeight) {
       if(new Date() - tt > 3500) {
-        clearInterval(scrollTask)
+        clearRepeat(scrollTask)
       }
     } else {
       
@@ -611,24 +670,24 @@ function toBottomTask() {
   }, 100)
 }
 
-window.addEventListener('scroll', (e) => {
+listen(window, 'scroll', (e) => {
   if(isAutoScroll) {
     isAutoScroll = false
   } else {
     if(isStartScrollTask) {
-      clearInterval(scrollTask)
+      clearRepeat(scrollTask)
       isStartScrollTask = false
     }
   }
-}, true)
+}, {capture: true})
 
 function send() {
   return window.send(...arguments)
 }
 
 _.xxx = 1
-setTimeout(() => {
-  window.document.defaultView.xxx = 1
+delay(() => {
+  expose('xxx', 1)
 }, 2000)
 
 // var s = document.createElement('script')
@@ -640,9 +699,9 @@ setTimeout(() => {
 //
 //
 // (document.head || document.documentElement).appendChild(s)
-window.send = function() {
-  return chrome.runtime.send?.(...arguments)
-}
+expose('send', function() {
+  if (live()) return chrome.runtime.send?.(...arguments)
+})
 
 /** Keep page messaging live through the authenticated background; no key enters the page. */
 function initSocket() {
@@ -673,8 +732,8 @@ function initSocket() {
           if(packet.delivered || !packet.retryable) entry.finish(packet.delivered === true)
           else {
             entry.inFlight = false
-            clearTimeout(retryTimer)
-            retryTimer = setTimeout(flush, 250)
+            clearDelay(retryTimer)
+            retryTimer = delay(flush, 250)
           }
           return
         }
@@ -712,16 +771,16 @@ function initSocket() {
         receivedPolicy = false
         for(const entry of pending.values()) entry.inFlight = false
         bridgePolicy = {enabled: false, pageContent: false, automation: false}
-        clearTimeout(reconnectTimer)
-        reconnectTimer = setTimeout(connect, 1000)
+        clearDelay(reconnectTimer)
+        reconnectTimer = delay(connect, 1000)
       })
     } catch {
-      reconnectTimer = setTimeout(connect, 1000)
+      reconnectTimer = delay(connect, 1000)
     }
   }
   /** Preserve string/object messages and confirm delivery before callers close a page. */
   function send_(message) {
-    if(receivedPolicy && !bridgePolicy.enabled) return Promise.resolve(false)
+    if(!live() || (publicConsentRequired || receivedPolicy) && !bridgePolicy.enabled) return Promise.resolve(false)
     try {
       if(typeof message === 'string') message = JSON.parse(message)
       message = {...message, timeFocus: timeFocus.getTime(), title: document.title}
@@ -729,11 +788,11 @@ function initSocket() {
       if(pending.size >= 100 || pendingBytes + bytes > 2 * 1024 * 1024) return Promise.resolve(false)
       const id = String(++messageSequence)
       return new Promise(resolve => {
-        const timer = setTimeout(() => finish(false), 10000)
+        const timer = delay(() => finish(false), 10000)
         /** Release retained data after delivery, denial or a bounded startup timeout. */
         function finish(delivered) {
           if(!pending.delete(id)) return
-          clearTimeout(timer)
+          clearDelay(timer)
           pendingBytes -= bytes
           resolve(delivered)
         }
@@ -746,14 +805,23 @@ function initSocket() {
     }
   }
 
+  const previousSend = chrome.runtime.send
   chrome.runtime.send = send_
+  controller.signal.addEventListener('abort', () => {
+    for (const entry of pending.values()) entry.finish(false)
+    const port = contentPort
+    contentPort = null
+    bridgePolicy = {enabled: false, pageContent: false, automation: false}
+    if (chrome.runtime.send === send_) chrome.runtime.send = previousSend
+    port?.disconnect()
+  }, {once: true})
   send = send_
   connect()
-  daemonTimer = setInterval(() => send({type: 'daemons'}), 10000)
-  window.addEventListener('pagehide', () => {
-    clearInterval(daemonTimer)
-    clearTimeout(reconnectTimer)
-    clearTimeout(retryTimer)
+  daemonTimer = repeat(() => send({type: 'daemons'}), 10000)
+  listen(window, 'pagehide', () => {
+    clearRepeat(daemonTimer)
+    clearDelay(reconnectTimer)
+    clearDelay(retryTimer)
     for(const entry of pending.values()) entry.finish(false)
   }, {once: true})
 }
@@ -799,15 +867,16 @@ function hotkey() {
     keys[keyStr] = cb
   }
   
-  window.addKey = addKey
+  expose('addKey', addKey)
+  if (publicConsentRequired) {
+    listen(document, 'focusin', event => { isOnInput = event.target?.tagName === 'INPUT' })
+    listen(document, 'focusout', () => { isOnInput = false })
+  } else {
+    $('input').on('focus', () => { isOnInput = true })
+    $('input').on('blur', () => { isOnInput = false })
+  }
   
-  $('input').on('focus', () => {
-    isOnInput = true
-  })
-  $('input').on('blur', () => {
-    isOnInput = false
-  })
-  
+  let onkeydownOld = document.onkeydown
   let onkeyupOld = document.onkeyup
   
   // 快捷键
@@ -820,12 +889,14 @@ function hotkey() {
     // let $$ = $
     // $ = jQuery
     
-    buttonKv = {}
+    expose('buttonKv', buttonKv = {})
     sendCmds()
     
     // $ = $$
   }
+  const onkeydown = document.onkeydown
   document.onkeyup = function(e) {
+    if(!live()) return
     if(e.key === 'Control' && e.isTrusted && bridgePolicy.enabled) {
       // 弹出 fast.exe 命令界面
       send(JSON.stringify({
@@ -855,6 +926,11 @@ function hotkey() {
       
     }).value()
   }
+  const onkeyup = document.onkeyup
+  controller.signal.addEventListener('abort', () => {
+    if (document.onkeydown === onkeydown) document.onkeydown = onkeydownOld
+    if (document.onkeyup === onkeyup) document.onkeyup = onkeyupOld
+  }, {once: true})
 }
 
 /**
@@ -864,6 +940,17 @@ function commonSettings() {
   // region 界面修改
   // 净化
   let rms = {}
+  function insertStyle(text) {
+    if (!live()) return
+    if (publicConsentRequired) {
+      const node = document.createElement('style')
+      node.textContent = text
+      document.head?.append(node)
+      styles.add(node)
+    } else {
+      $('<style></style>').text(text).appendTo($('head'))
+    }
+  }
   
   /**
    * 在 <head> 中添加 隐藏 style
@@ -872,13 +959,13 @@ function commonSettings() {
   function rm(selector, isNew) {
     if(!_.has(rms, selector) || isNew) {
       rms[selector] = isNew
-      setTimeout(() => {
-        $('<style></style>').text(`${_.keys(rms).join(',')}{display: none!important}`).appendTo($('head'))
+      delay(() => {
+        insertStyle(`${_.keys(rms).join(',')}{display: none!important}`)
       }, 1)
     }
   }
   
-  window.rm = rm
+  expose('rm', rm)
   
   
   /**
@@ -888,13 +975,13 @@ function commonSettings() {
   function rm_(selector, isNew) {
     if(!_.has(rms, selector) || isNew) {
       rms[selector] = isNew
-      setTimeout(() => {
-        $('<style></style>').text(`${_.keys(rms).join(',')}{visibility: hidden!important}`).appendTo($('head'))
+      delay(() => {
+        insertStyle(`${_.keys(rms).join(',')}{visibility: hidden!important}`)
       }, 1)
     }
   }
   
-  window.rm_ = rm_
+  expose('rm_', rm_)
   
   /**
    * 在 <head> 中添加 显示 style
@@ -903,13 +990,13 @@ function commonSettings() {
   function rm__(selector, isNew) {
     if(!_.has(rms, selector) || isNew) {
       rms[selector] = isNew
-      setTimeout(() => {
-        $('<style></style>').text(`${_.keys(rms).join(',')}{display: block!important}`).appendTo($('head'))
+      delay(() => {
+        insertStyle(`${_.keys(rms).join(',')}{display: block!important}`)
       }, 1)
     }
   }
   
-  window.rm__ = rm__
+  expose('rm__', rm__)
   
   /**
    * 隐藏通过 .css({})
@@ -923,7 +1010,7 @@ function commonSettings() {
     }
   }
   
-  window.hide = hide
+  expose('hide', hide)
   
   // 滚动到指定位置
   function scrollPosition(selector, parent = 'html, body') {
@@ -932,25 +1019,23 @@ function commonSettings() {
     }, 300)
   }
   
-  window.scrollPosition = scrollPosition
+  expose('scrollPosition', scrollPosition)
   let allCss = []
   
   // 添加 css 样式 到 head
   function addCss(selector, cssStr) {
     allCss.push({selector, cssStr})
     if(cssStr) {
-      $('<style></style>')
-        .text(`${selector}{${cssStr}}`)
-        .appendTo($('head'))
+      insertStyle(`${selector}{${cssStr}}`)
     } else {
-      $('<style></style>').text(`${selector}`).appendTo($('head'))
+      insertStyle(`${selector}`)
     }
   }
   
   addCss('.o-o {}')
-  window.addCss = addCss
+  expose('addCss', addCss)
   let urlOld = window.location.href
-  setInterval(async () => {
+  repeat(async () => {
     if(urlOld !== window.location.href) {
       urlOld = window.location.href
       let t_ = new Date()
@@ -961,6 +1046,7 @@ function commonSettings() {
           break
         }
         await f.sleep(20)
+        if (!live()) return
       }
       if(isChanged) {
         let allCss_ = [...allCss]
@@ -1025,3 +1111,13 @@ function hasGlobalCssClassDefinition(className) {
 }
 
 // endregion
+
+init_()
+return stop
+} catch (error) {
+  stop()
+  throw error
+}
+}
+
+if (!publicConsentRequired) activateContent()

@@ -1,3 +1,5 @@
+import {publicConsentRequired, publicConsentKey, publicConsentRevision, readPublicConsent} from './public-consent.js'
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', {fatal: true})
 const limit = 2 * 1024 * 1024
@@ -128,7 +130,7 @@ export function createEncryptedConnection({bootstrap, onMessage, onReady, onClos
     },
   }
   socket.onopen = () => {
-    if(Date.now() >= expires || Date.now() >= deadline) return socket.close(1008, 'Local bootstrap expired')
+    if(phase < 0 || Date.now() >= expires || Date.now() >= deadline) return socket.close(1008, 'Local bootstrap expired')
     socket.send(JSON.stringify({type: 'bridgeHello', protocol: 2, client, peerPid, ticket, expires, clientNonce}))
   }
   socket.onmessage = event => {
@@ -192,13 +194,15 @@ export function createEncryptedConnection({bootstrap, onMessage, onReady, onClos
 }
 
 /** Bound native bootstrap and release the helper even when it never replies. */
-function requestBootstrap() {
+function requestBootstrap(signal) {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('Local connection cancelled'))
     const port = chrome.runtime.connectNative('com.fastgoto.browser')
     const timer = setTimeout(() => finish(reject, new Error('Local connection timed out')), 5000)
     /** Settle once and disconnect the native helper. */
     function finish(callback, value) {
       clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
       port.onMessage.removeListener(onMessage)
       port.onDisconnect.removeListener(onDisconnect)
       try { port.disconnect() } catch {}
@@ -212,6 +216,8 @@ function requestBootstrap() {
     function onDisconnect() {
       finish(reject, new Error(chrome.runtime.lastError?.message || 'Local connection unavailable'))
     }
+    function onAbort() { finish(reject, new Error('Local connection cancelled')) }
+    signal.addEventListener('abort', onAbort, {once: true})
     port.onMessage.addListener(onMessage)
     port.onDisconnect.addListener(onDisconnect)
     try { port.postMessage({version: 2, type: 'connect'}) } catch(error) { finish(reject, error) }
@@ -219,20 +225,41 @@ function requestBootstrap() {
 }
 
 /** Own automatic native bootstrap, local consent and document-scoped routing. */
-export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
+export function installBrowserBridge({onMessage, onReady, onPolicyChanged, onConsentChanged = () => {}}) {
   let settings = {...defaults, sites: {}}
+  let consent = publicConsentRequired ? 'pending' : 'accepted'
+  let updateQueue = Promise.resolve()
+  let bootstrapping
+  const consentPorts = new Set()
+  const allowed = () => consent === 'accepted'
+  function safePost(port, packet) {
+    try { port.postMessage(packet) } catch {}
+  }
+  function updateConsent(decision) {
+    if (consent === decision) return
+    consent = decision
+    if (!allowed()) {
+      for (const page of pages.values()) {
+        try { page.port.disconnect() } catch {}
+      }
+      pages.clear()
+    }
+    for (const port of consentPorts) safePost(port, {kind: 'publicConsent', allowed: allowed()})
+    onConsentChanged(allowed())
+  }
   let nativeAvailable = false, connection, retryTimer, generation = 0
   const pages = new Map()
   const ready = (async () => {
     while(true) {
       try {
         await chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'})
-        const stored = await chrome.storage.local.get(['bridgeSettings', 'bridgePaused'])
+        const stored = await chrome.storage.local.get(['bridgeSettings', 'bridgePaused', ...(publicConsentRequired ? [publicConsentKey] : [])])
         await chrome.storage.local.remove(['bridgeKey', 'bridgeKeyMode'])
         const loaded = stored.bridgeSettings ? normalizeSettings(stored.bridgeSettings) : {...defaults, sites: {}}
         if(stored.bridgePaused === true) loaded.enabled = false
         if(!stored.bridgeSettings) await chrome.storage.local.set({bridgeSettings: loaded})
         settings = loaded
+        if (publicConsentRequired) updateConsent(readPublicConsent(stored[publicConsentKey]))
         reconnect()
         return
       } catch {
@@ -243,7 +270,7 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
 
   /** Return only the current page's grant, never the pairing key or another site's data. */
   function policy(page) {
-    return {generation, enabled: settings.enabled && nativeAvailable, pageContent: settings.pageContent,
+    return {generation, enabled: allowed() && settings.enabled && nativeAvailable, pageContent: settings.pageContent,
       automation: settings.automation, ...(settings.sites[page.origin] || {})}
   }
 
@@ -251,15 +278,18 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
   async function reconnect() {
     const version = ++generation
     clearTimeout(retryTimer)
+    bootstrapping?.abort()
+    bootstrapping = undefined
     connection?.close()
     connection = null
     nativeAvailable = false
     onPolicyChanged()
-    for(const page of pages.values()) page.port.postMessage({kind: 'policy', policy: policy(page)})
-    if(!settings.enabled) return
+    for(const page of pages.values()) safePost(page.port, {kind: 'policy', policy: policy(page)})
+    if(!allowed() || !settings.enabled) return
     let bootstrap
     try {
-      const response = await requestBootstrap()
+      bootstrapping = new AbortController()
+      const response = await requestBootstrap(bootstrapping.signal)
       if(version !== generation) return
       const fields = ['version', 'ok', 'client', 'clientNonce', 'peerPid', 'ticket', 'key', 'expires', 'port']
       if(!response || Object.keys(response).length !== fields.length || !fields.every(field => Object.hasOwn(response, field)) ||
@@ -283,14 +313,14 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
         onReady() {
           if(version !== generation) return
           onReady(session)
-          for(const page of pages.values()) page.port.postMessage({kind: 'policy', policy: policy(page)})
-          for(const page of pages.values()) page.port.postMessage({kind: 'connected'})
+          for(const page of pages.values()) safePost(page.port, {kind: 'policy', policy: policy(page)})
+          for(const page of pages.values()) safePost(page.port, {kind: 'connected'})
           void bridge.announceActiveTab().catch(() => false)
         },
         onClose() {
           if(version !== generation) return
           nativeAvailable = false
-          for(const page of pages.values()) page.port.postMessage({kind: 'policy', policy: policy(page)})
+          for(const page of pages.values()) safePost(page.port, {kind: 'policy', policy: policy(page)})
           retryTimer = setTimeout(reconnect, 1500)
         },
       })
@@ -308,12 +338,15 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
     ready,
     get readyState() { return connection?.readyState || 0 },
     get settings() { return settings },
+    get consentAllowed() { return allowed() },
+    get consentGeneration() { return generation },
     /** Send only during a mutually authenticated session. */
     send(message) {
-      return connection?.send(message) || false
+      return allowed() && (connection?.send(message) || false)
     },
     /** Publish the focused Chrome tab's current document, optionally requiring a specific tab. */
     async announceActiveTab(tabId) {
+      if (!allowed() || !nativeAvailable || bridge.readyState !== 1) return 'bridge_disconnected'
       const version = generation
       const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true})
       const window = await chrome.windows.getLastFocused()
@@ -332,7 +365,7 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
     /** Apply a local command to the exact live page channel selected by the runtime. */
     async deliver(message, source) {
       const page = pages.get(message.channel)
-      if(!page || source !== connection || source.readyState !== 1 || !settings.enabled || !settings.automation) return
+      if(!allowed() || !page || source !== connection || source.readyState !== 1 || !settings.enabled || !settings.automation) return
       const version = generation
       const data = message.data
       if(!data || typeof data !== 'object' || typeof data.type !== 'string') return
@@ -358,6 +391,16 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
   }
 
   chrome.runtime.onConnect.addListener(port => {
+    if (publicConsentRequired && port.name === 'fast-browser-public-consent' && port.sender?.id === chrome.runtime.id) {
+      // The dormant channel carries only a boolean; do not inspect sender tab data.
+      consentPorts.add(port)
+      port.onDisconnect.addListener(() => consentPorts.delete(port))
+      void ready.then(() => {
+        if (consentPorts.has(port)) safePost(port, {kind: 'publicConsent', allowed: allowed()})
+      })
+      return
+    }
+    if (!allowed()) return
     if(port.name !== 'fast-browser-content' || port.sender?.id !== chrome.runtime.id || !port.sender.tab || port.sender.frameId !== 0) return
     let url
     try { url = new URL(port.sender.url) } catch { return }
@@ -376,7 +419,7 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
     async function receive(packet) {
       const version = generation
       const message = packet?.message
-      if(!settings.enabled || !nativeAvailable || !message || typeof message !== 'object' || Array.isArray(message)) return
+      if(!allowed() || !settings.enabled || !nativeAvailable || !message || typeof message !== 'object' || Array.isArray(message)) return
       if(JSON.stringify(message).length > limit) return
       if(packet.kind === 'pageEvent') {
         if(!settings.pageContent || !settings.sites[page.origin]?.pageTypes?.includes(message.type)) return
@@ -408,30 +451,58 @@ export function installBrowserBridge({onMessage, onReady, onPolicyChanged}) {
       }).catch(() => {})
     })
     port.onDisconnect.addListener(() => {
-      pages.delete(channel)
+      if (!pages.delete(channel)) return
       bridge.send({type: 'browserPageClosed', channel})
     })
   })
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
-    if(!['bridgeGetSettings', 'bridgeSaveSettings'].includes(message?.type)) return
-    if(sender.id !== chrome.runtime.id || sender.tab || !['src/popup/index.html', 'src/sidepanel/index.html'].some(path => sender.url === chrome.runtime.getURL(path))) {
+    if(!['bridgeGetSettings', 'bridgeSaveSettings', 'bridgeSetPublicConsent', 'bridgeOffscreenAccess'].includes(message?.type)) return
+    const ownPage = path => sender.id === chrome.runtime.id && !sender.tab && sender.url === chrome.runtime.getURL(path)
+    if (message.type === 'bridgeOffscreenAccess') {
+      if (!ownPage('src/offscreen.html')) return
+      void ready.then(() => respond({allowed: allowed(), generation}))
+      return true
+    }
+    if (!ownPage('src/popup/index.html') && !ownPage('src/sidepanel/index.html')) {
       respond({ok: false, error: 'Only the extension settings page can change pairing or consent'})
       return
     }
-    void (async () => {
+    const run = async () => {
       await ready
-      if(message.type === 'bridgeSaveSettings') {
+      if (message.type === 'bridgeSetPublicConsent') {
+        const decision = message.decision
+        if (!publicConsentRequired || !['accepted', 'declined', 'withdrawn'].includes(decision)) throw new Error('Invalid consent decision')
+        if (decision !== 'accepted') {
+          updateConsent(decision)
+          void reconnect()
+        }
+        await chrome.storage.local.set({[publicConsentKey]: {revision: publicConsentRevision, decision}})
+        if (decision === 'accepted') {
+          updateConsent(decision)
+          void reconnect()
+        }
+      } else if(message.type === 'bridgeSaveSettings') {
+        if (!allowed()) throw new Error('Consent required')
         const nextSettings = normalizeSettings(message.settings)
         await chrome.storage.local.set({bridgeSettings: nextSettings, bridgePaused: !nextSettings.enabled})
         settings = nextSettings
-        reconnect()
+        void reconnect()
       }
-      const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true})
       let origin = ''
-      try { origin = pageScope(tab?.url) } catch {}
-      respond({ok: true, data: {paired: nativeAvailable, connected: bridge.readyState === 1, settings, origin}})
-    })().catch(() => respond({ok: false, error: 'Could not save settings. Check the website grants.'}))
+      const snapshot = generation
+      if (allowed()) {
+        try {
+          const [tab] = await chrome.tabs.query({active: true, lastFocusedWindow: true})
+          if (allowed() && generation === snapshot) origin = pageScope(tab?.url)
+        } catch {}
+      }
+      respond({ok: true, data: {paired: nativeAvailable, connected: bridge.readyState === 1, settings, origin, consentRequired: publicConsentRequired, consent}})
+    }
+    // Serialize only changes; idle status reads cannot delay withdrawal.
+    const result = message.type === 'bridgeGetSettings' ? run() : updateQueue.then(run)
+    if (message.type !== 'bridgeGetSettings') updateQueue = result.catch(() => {})
+    void result.catch(() => respond({ok: false, error: 'Could not save settings. Check the website grants.'}))
     return true
   })
   return bridge

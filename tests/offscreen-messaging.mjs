@@ -59,6 +59,7 @@ function load(name) {
   }
   const context = vm.createContext({
     _, f: {}, self: {}, window: {}, setTimeout, clearTimeout,
+    publicConsentRequired: false,
     process: {env: {NODE_ENV: 'test'}},
     console: {log() {}, error() {}},
     chrome: {

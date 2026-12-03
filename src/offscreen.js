@@ -1,4 +1,5 @@
 import _ from 'lodash'
+import {publicConsentRequired} from './public-consent.js'
 import * as f from '@/f'
 import 'babel-polyfill'
 import $ from 'jquery'
@@ -7,7 +8,7 @@ window.onerror = function (errorMsg, url, lineNumber, column, errorObj) {
   return true
 }
 
-async function getImageColor(img) {
+async function getImageColor(img, access) {
   var canvas = document.createElement('canvas')
   if (_.isString(img)) {
     img = {
@@ -34,7 +35,8 @@ async function getImageColor(img) {
     b = 0
 
   let ok = false
-  img1.onload = () => {
+  img1.onload = async () => {
+    if (access && !await access()) { ok = true; return }
     context.drawImage(img1, 0, 0, w, h)
 
     // 获取像素数据
@@ -71,7 +73,18 @@ async function getImageColor(img) {
 
 const msgHandler = {
   async getImageColor({msg}) {
-    return await getImageColor(msg)
+    if (!publicConsentRequired) return await getImageColor(msg)
+    const scope = await chrome.runtime.sendMessage({type: 'bridgeOffscreenAccess'})
+    if (!scope?.allowed) throw new Error('Consent required')
+    const access = async () => {
+      try {
+        const current = await chrome.runtime.sendMessage({type: 'bridgeOffscreenAccess'})
+        return current?.allowed && current.generation === scope.generation
+      } catch { return false }
+    }
+    const result = await getImageColor(msg, access)
+    if (!await access()) throw new Error('Consent required')
+    return result
   },
 }
 // chrome.runtime.onMessage.addListener((msg, sender) => {
@@ -90,7 +103,8 @@ const msgHandler = {
 
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg?.dst !== 'offscreen' || !msgHandler[msg?.type]) return
+  if (msg?.dst !== 'offscreen' || !Object.hasOwn(msgHandler, msg?.type)) return
+  if (publicConsentRequired && (sender.id !== chrome.runtime.id || sender.tab)) return
   (async () => {
     try {
       const h = msgHandler[msg?.type]

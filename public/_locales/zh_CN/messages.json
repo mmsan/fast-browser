@@ -1,6 +1,10 @@
 {
-  "port": { "message": "WebSocket 端口" },
-  "portHint": { "message": "默认 9072。若 F12 显示端口已切换，请填写实际 WebSocket 端口；连接地址固定为 127.0.0.1。" },
+  "port": {
+    "message": "WebSocket 端口"
+  },
+  "portHint": {
+    "message": "默认 9072。若 F12 显示端口已切换，请填写实际 WebSocket 端口；连接地址固定为 127.0.0.1。"
+  },
   "appTitle": {
     "message": "Fast Bridge"
   },
@@ -11,16 +15,16 @@
     "message": "正在检查连接…"
   },
   "connected": {
-    "message": "已连接 Fast"
+    "message": "已连接 FastGoTo"
   },
   "connecting": {
-    "message": "正在连接 Fast…"
+    "message": "正在连接 FastGoTo…"
   },
   "paused": {
     "message": "已暂停连接"
   },
   "startFast": {
-    "message": "请先启动 Fast."
+    "message": "请先启动 FastGoTo."
   },
   "pause": {
     "message": "暂停连接"
@@ -75,5 +79,35 @@
   },
   "openWebsite": {
     "message": "请先打开网页, 再设置该网站的权限."
+  },
+  "consentTitle": {
+    "message": "连接本机 FastGoTo"
+  },
+  "consentIntro": {
+    "message": "启用后，扩展会读取标签页的网址和标题，并按需读取页面内容和普通表单输入。数据通过加密通道传给本机 FastGoTo。"
+  },
+  "consentAccept": {
+    "message": "同意并启用"
+  },
+  "consentDecline": {
+    "message": "暂不启用"
+  },
+  "consentWithdraw": {
+    "message": "撤回同意"
+  },
+  "consentDeclined": {
+    "message": "浏览器访问已关闭。你以后可以在这里开启。"
+  },
+  "consentWithdrawn": {
+    "message": "已撤回同意，浏览器访问已关闭。"
+  },
+  "consentError": {
+    "message": "未能保存你的选择，请重试。"
+  },
+  "consentPrivacyPolicy": {
+    "message": "查看隐私政策"
+  },
+  "privacyPolicy": {
+    "message": "Fast Bridge 隐私政策"
   }
 }

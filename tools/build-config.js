@@ -28,7 +28,7 @@ function localOutput(root, relativePath) {
 }
 
 /** Share the manifest, toolchain, dependencies and source assets with extension applications. */
-export function createBrowserConfig({projectRoot = browserRoot, extensionManifest = manifest, plugins = []} = {}) {
+export function createBrowserConfig({projectRoot = browserRoot, extensionManifest = manifest, plugins = [], publicConsent = false} = {}) {
   const root = fs.realpathSync(projectRoot)
   const outDir = localOutput(root, 'dist')
   const releaseDir = localOutput(root, 'release')
@@ -41,7 +41,7 @@ export function createBrowserConfig({projectRoot = browserRoot, extensionManifes
       alias: {'@': path.join(browserRoot, 'src')},
       dedupe: Object.keys(pkg.dependencies),
     },
-    define: {__FAST_BROWSER_DEV_BUILD__: 'null'},
+    define: {__FAST_BROWSER_DEV_BUILD__: 'null', __FAST_BROWSER_PUBLIC_CONSENT__: JSON.stringify(publicConsent)},
     plugins: [
       ...plugins,
       vue(),

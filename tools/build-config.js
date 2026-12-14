@@ -50,6 +50,8 @@ export function createBrowserConfig({projectRoot = browserRoot, extensionManifes
         inDir: outDir,
         outDir: releaseDir,
         outFileName: `crx-${extensionManifest.name}-${extensionManifest.version}-${archiveTime}-${process.pid}.zip`,
+        // Store validators expect one manifest.json. Vite's build manifest is only needed in dist.
+        filter: fileName => fileName !== '.vite',
       }), name: 'browser-release-archive'},
     ],
     build: {

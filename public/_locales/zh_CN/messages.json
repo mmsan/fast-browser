@@ -8,6 +8,12 @@
   "appTitle": {
     "message": "Fast Bridge"
   },
+  "publicStoreTitle": {
+    "message": "FastGoTo"
+  },
+  "publicStoreDescription": {
+    "message": "将浏览器连接到 Windows 上的 FastGoTo，按你的授权读取网页上下文并执行浏览器操作。"
+  },
   "uiLanguage": {
     "message": "zh-CN"
   },

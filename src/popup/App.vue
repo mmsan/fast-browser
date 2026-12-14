@@ -1,8 +1,10 @@
 <script setup>
 import {computed, onMounted, onUnmounted, reactive, ref} from 'vue'
 import AdditionalSettings from '../additional-settings.js'
+import {publicConsentRequired} from '../public-consent.js'
 
 const t = chrome.i18n.getMessage
+const appTitle = t(publicConsentRequired ? 'publicStoreTitle' : 'appTitle')
 
 const settings = reactive({port: 9072, enabled: true, shareUrl: true, pageContent: true, automation: true, sites: {}})
 const origin = ref('')
@@ -107,7 +109,7 @@ async function chooseConsent(decision) {
 
 onMounted(async () => {
   document.documentElement.lang = t('uiLanguage')
-  document.title = t('appTitle')
+  document.title = appTitle
   await load(true)
   statusTimer = setInterval(() => { if (!saving.value) void load() }, 2000)
 })
@@ -116,7 +118,7 @@ onUnmounted(() => clearInterval(statusTimer))
 
 <template>
   <main>
-    <h1>{{ t('appTitle') }}</h1>
+    <h1>{{ appTitle }}</h1>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="!loaded" class="status" role="status">{{ t('checking') }}</p>
     <section v-else-if="needsConsent" aria-labelledby="consent-title">
